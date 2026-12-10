@@ -119,7 +119,8 @@ async function generateWithGemini(
   note: string,
   docType: DocumentType,
   validityDays: number,
-  sequenceNumber: number
+  sequenceNumber: number,
+  gstFreeDefault: boolean
 ): Promise<QuoteDocument> {
   const ai = getGeminiClient(apiKey);
   let lastError: unknown = null;
@@ -128,7 +129,7 @@ async function generateWithGemini(
     try {
       const response = await ai.models.generateContent({
         model: 'gemini-3.5-flash-lite',
-        contents: `Document Type: ${docType}\nJob Note: ${note}`,
+        contents: `Document Type: ${docType}\nDefault GST Registered: ${gstFreeDefault ? 'No (GST-free)' : 'Yes (10% GST)'}\nJob Note: ${note}`,
         config: {
           systemInstruction: SYSTEM_INSTRUCTION,
           responseMimeType: 'application/json',
@@ -145,7 +146,11 @@ async function generateWithGemini(
       const nowIso = getTodayIso();
       const dueDate = addDaysIso(nowIso, validityDays);
 
-      const gstMode: GstMode = parsed.gstMode === 'included' ? 'included' : 'add';
+      const gstMode: GstMode = gstFreeDefault
+        ? 'gst_free'
+        : parsed.gstMode === 'included'
+          ? 'included'
+          : 'add';
       const rawItems = Array.isArray(parsed.lineItems) ? parsed.lineItems : [];
       const sanitizedItems: QuoteLineItem[] = rawItems
         .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
@@ -171,7 +176,7 @@ async function generateWithGemini(
       const finalItems =
         sanitizedItems.length > 0
           ? sanitizedItems
-          : parseTradeNoteDeterministic(note, docType, validityDays, sequenceNumber).lineItems;
+          : parseTradeNoteDeterministic(note, docType, validityDays, sequenceNumber, gstFreeDefault).lineItems;
 
       const terms = Array.isArray(parsed.exclusionsAndTerms)
         ? parsed.exclusionsAndTerms
@@ -183,6 +188,7 @@ async function generateWithGemini(
       return {
         id: `doc-${Date.now().toString(36)}`,
         docType,
+        status: 'Draft',
         sequenceNumber,
         issueDate: nowIso,
         dueDate,
@@ -198,6 +204,10 @@ async function generateWithGemini(
             : `Supply and complete works: ${note.slice(0, 140)}`,
         lineItems: finalItems,
         gstMode,
+        discountType: 'fixed',
+        discountValue: 0,
+        sitePhotos: [],
+        customerSignature: null,
         exclusionsAndTerms: terms.length > 0 ? terms : [...DEFAULT_AU_TRADE_EXCLUSIONS],
         sourceNote: note,
         generatedBy: 'gemini',
@@ -264,11 +274,12 @@ async function startServer() {
       const sequenceNumber =
         Number.isFinite(seqRaw) && seqRaw >= 1 && seqRaw <= 999999 ? Math.floor(seqRaw) : 1042;
       const useDeterministicFallback = body.useLocalParser === true;
+      const gstFreeDefault = body.gstFree === true;
 
       const geminiKey = getConfiguredGeminiKey();
 
       if (!geminiKey || useDeterministicFallback) {
-        const quote = parseTradeNoteDeterministic(rawNote, docType, validityDays, sequenceNumber);
+        const quote = parseTradeNoteDeterministic(rawNote, docType, validityDays, sequenceNumber, gstFreeDefault);
         const totals = calculateQuoteTotals(quote.lineItems, quote.gstMode);
         return res.json({
           quote,
@@ -278,7 +289,14 @@ async function startServer() {
       }
 
       try {
-        const quote = await generateWithGemini(geminiKey, rawNote, docType, validityDays, sequenceNumber);
+        const quote = await generateWithGemini(
+          geminiKey,
+          rawNote,
+          docType,
+          validityDays,
+          sequenceNumber,
+          gstFreeDefault
+        );
         const totals = calculateQuoteTotals(quote.lineItems, quote.gstMode);
         return res.json({
           quote,

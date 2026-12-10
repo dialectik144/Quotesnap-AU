@@ -2,8 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   addDaysIso,
+  applyMaterialsMarkup,
   buildSmsSummary,
   calculateLineTotal,
+  calculateMonthlySummary,
   calculateQuoteTotals,
   canGenerateFreeQuote,
   formatAbn,
@@ -39,6 +41,93 @@ test('extracts 1/11th Australian GST component when prices are GST-inclusive', (
   assert.equal(totals.totalAud, 1100);
   assert.equal(totals.gstAmount, 100);
   assert.equal(totals.subtotal, 1000);
+});
+
+test('supports GST-free sole trader mode and applies fixed & percentage discounts before GST', () => {
+  const gstFree = calculateQuoteTotals(
+    [{ id: '1', description: 'Handyman labour', qty: 4, unit: 'hrs', unitPrice: 85 }],
+    'gst_free'
+  );
+  assert.equal(gstFree.subtotal, 340);
+  assert.equal(gstFree.gstAmount, 0);
+  assert.equal(gstFree.totalAud, 340);
+
+  const percentDiscount = calculateQuoteTotals(
+    [{ id: '1', description: 'Fencing supply', qty: 1, unit: 'lot', unitPrice: 1000 }],
+    'add',
+    'percent',
+    10
+  );
+  assert.equal(percentDiscount.discountAmount, 100);
+  assert.equal(percentDiscount.subtotal, 900);
+  assert.equal(percentDiscount.gstAmount, 90);
+  assert.equal(percentDiscount.totalAud, 990);
+
+  const cappedDiscount = calculateQuoteTotals(
+    [{ id: '1', description: 'Small fix', qty: 1, unit: 'lot', unitPrice: 200 }],
+    'add',
+    'fixed',
+    500
+  );
+  assert.equal(cappedDiscount.discountAmount, 200);
+  assert.equal(cappedDiscount.totalAud, 0);
+});
+
+test('calculates materials markup accurately', () => {
+  assert.equal(applyMaterialsMarkup(1000, 20), 1200);
+  assert.equal(applyMaterialsMarkup(250, 15), 287.5);
+});
+
+test('computes monthly paid revenue, BAS GST collected, and active pipeline summary', () => {
+  const baseDoc: Omit<QuoteDocument, 'id' | 'status' | 'issueDate' | 'lineItems' | 'gstMode'> = {
+    docType: 'TAX INVOICE',
+    sequenceNumber: 1042,
+    dueDate: '2026-12-24',
+    clientName: 'Dave',
+    jobSiteAddress: '14 King St',
+    scopeOfWorks: 'Fence',
+    discountType: 'fixed',
+    discountValue: 0,
+    sitePhotos: [],
+    customerSignature: null,
+    exclusionsAndTerms: [],
+    sourceNote: '',
+    createdAt: '2026-12-10T00:00:00.000Z',
+  };
+
+  const docs: QuoteDocument[] = [
+    {
+      ...baseDoc,
+      id: '1',
+      status: 'Paid',
+      issueDate: '2026-12-05',
+      gstMode: 'add',
+      lineItems: [{ id: 'a', description: 'Work', qty: 1, unit: 'lot', unitPrice: 2000 }],
+    },
+    {
+      ...baseDoc,
+      id: '2',
+      status: 'Accepted',
+      issueDate: '2026-12-08',
+      gstMode: 'add',
+      lineItems: [{ id: 'b', description: 'Work', qty: 1, unit: 'lot', unitPrice: 1000 }],
+    },
+    {
+      ...baseDoc,
+      id: '3',
+      status: 'Paid',
+      issueDate: '2026-11-20', // Previous month — excluded from Dec paid revenue
+      gstMode: 'add',
+      lineItems: [{ id: 'c', description: 'Old', qty: 1, unit: 'lot', unitPrice: 5000 }],
+    },
+  ];
+
+  const summary = calculateMonthlySummary(docs, '2026-12-10');
+  assert.equal(summary.paidRevenueAud, 2200);
+  assert.equal(summary.paidGstAud, 200);
+  assert.equal(summary.pipelineAud, 1100);
+  assert.equal(summary.counts.Paid, 2);
+  assert.equal(summary.counts.Accepted, 1);
 });
 
 test('guards against negative or NaN line item inputs', () => {
@@ -79,10 +168,11 @@ test('validates Stripe payment URLs strictly to HTTPS', () => {
   assert.equal(validateHttpsUrl(''), null);
 });
 
-test('builds SMS summary with AUD total, GST, and EFT details on tax invoices', () => {
+test('builds SMS summary with AUD total, GST, EFT, and PayID on tax invoices', () => {
   const doc: QuoteDocument = {
     id: 'doc-1',
     docType: 'TAX INVOICE',
+    status: 'Sent',
     sequenceNumber: 1050,
     issueDate: '2026-12-10',
     dueDate: addDaysIso('2026-12-10', 14),
@@ -91,6 +181,10 @@ test('builds SMS summary with AUD total, GST, and EFT details on tax invoices', 
     scopeOfWorks: '40m Colorbond fence installation.',
     lineItems: [{ id: '1', description: 'Materials', qty: 1, unit: 'lot', unitPrice: 2000 }],
     gstMode: 'add',
+    discountType: 'fixed',
+    discountValue: 0,
+    sitePhotos: [],
+    customerSignature: null,
     exclusionsAndTerms: [],
     sourceNote: '',
     createdAt: '2026-12-10T00:00:00.000Z',
@@ -101,5 +195,6 @@ test('builds SMS summary with AUD total, GST, and EFT details on tax invoices', 
   assert.match(sms, /Tax Invoice INV-1050/);
   assert.match(sms, /\$2,200\.00 AUD/);
   assert.match(sms, /BSB 062-000/);
+  assert.match(sms, /PayID:/);
   assert.equal(formatAud(2200), '$2,200.00');
 });

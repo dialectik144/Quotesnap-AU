@@ -1,31 +1,45 @@
 import { useEffect, useState } from 'react';
-import { Clock, FileText, ReceiptText } from 'lucide-react';
 import { BusinessProfileModal } from './components/BusinessProfileModal';
+import { JobsAndProfileView } from './components/JobsAndProfileView';
+import { MobileBottomNav, type MobileTabId } from './components/MobileBottomNav';
 import { OfflineIndicator } from './components/PWAInstallButton';
 import { ProUpgradeModal } from './components/ProUpgradeModal';
 import { QuoteDocumentPreview } from './components/QuoteDocumentPreview';
 import { TopBar } from './components/TopBar';
 import { VoiceCapturePanel } from './components/VoiceCapturePanel';
-import type { BusinessProfile, DocumentType, PublicAppConfig, QuoteDocument, UsageState } from './types/quote';
+import type {
+  BusinessProfile,
+  DocumentType,
+  PublicAppConfig,
+  QuoteDocument,
+  QuoteLineItem,
+  QuoteStatus,
+  SavedClient,
+  UsageState,
+} from './types/quote';
 import {
   addDaysIso,
-  calculateQuoteTotals,
   canGenerateFreeQuote,
   DEFAULT_FREE_QUOTE_LIMIT,
-  formatAuDate,
-  formatAud,
-  formatDocumentReference,
   getRemainingFreeQuotes,
   getTodayIso,
 } from './utils/quoteMath';
-import { DEFAULT_AU_TRADE_EXCLUSIONS, parseTradeNoteDeterministic } from './utils/quoteParser';
+import {
+  DEFAULT_AU_TRADE_EXCLUSIONS,
+  DEMO_TRADIE_PROFILE,
+  parseTradeNoteDeterministic,
+} from './utils/quoteParser';
 import {
   bumpSequenceNumber,
+  deleteQuoteFromHistory,
+  deleteSavedClient,
   loadBusinessProfile,
   loadNextSequenceNumber,
   loadQuoteHistory,
+  loadSavedClients,
   loadUsageState,
   saveBusinessProfile,
+  saveClientRecord,
   saveQuoteToHistory,
   saveUsageState,
 } from './utils/storage';
@@ -34,13 +48,16 @@ export default function App() {
   const [profile, setProfile] = useState<BusinessProfile>(() => loadBusinessProfile());
   const [usage, setUsage] = useState<UsageState>(() => loadUsageState());
   const [history, setHistory] = useState<QuoteDocument[]>(() => loadQuoteHistory());
+  const [savedClients, setSavedClients] = useState<SavedClient[]>(() => loadSavedClients());
   const [config, setConfig] = useState<PublicAppConfig>({
     stripePaymentLink: null,
     aiConfigured: false,
   });
 
-  const [activeSection, setActiveSection] = useState<'builder' | 'history'>('builder');
-  const [mobileTab, setMobileTab] = useState<'capture' | 'preview'>('capture');
+  const [activeSection, setActiveSection] = useState<'builder' | 'jobs'>('builder');
+  const [mobileTab, setMobileTab] = useState<MobileTabId>('new');
+  const [previewBadgeCount, setPreviewBadgeCount] = useState(0);
+
   const [note, setNote] = useState('');
   const [docType, setDocType] = useState<DocumentType>('QUOTE');
   const [activeQuote, setActiveQuote] = useState<QuoteDocument | null>(null);
@@ -68,7 +85,7 @@ export default function App() {
         }
       })
       .catch(() => {
-        // Keep safe defaults
+        // Keep safe offline defaults
       });
     return () => {
       cancelled = true;
@@ -76,22 +93,84 @@ export default function App() {
   }, []);
 
   const remainingFreeQuotes = getRemainingFreeQuotes(usage.quotesGenerated, usage.freeLimit);
+  const defaultGstMode = profile.gstRegistered === false ? 'gst_free' : 'add';
+
+  const createDraftQuote = (overrides?: Partial<QuoteDocument>): QuoteDocument => {
+    const seq = loadNextSequenceNumber();
+    bumpSequenceNumber(seq);
+    const today = getTodayIso();
+    return {
+      id: `manual-${Date.now().toString(36)}`,
+      docType,
+      status: 'Draft',
+      sequenceNumber: seq,
+      issueDate: today,
+      dueDate: addDaysIso(today, profile.defaultValidityDays || 14),
+      clientName: 'Valued Client',
+      clientPhone: '',
+      clientEmail: '',
+      jobSiteAddress: '',
+      scopeOfWorks: 'Supply materials and complete works as itemised below.',
+      lineItems: [],
+      gstMode: defaultGstMode,
+      discountType: 'fixed',
+      discountValue: 0,
+      sitePhotos: [],
+      customerSignature: null,
+      exclusionsAndTerms: [...DEFAULT_AU_TRADE_EXCLUSIONS],
+      sourceNote: note.trim(),
+      generatedBy: 'manual',
+      createdAt: new Date().toISOString(),
+      ...overrides,
+    };
+  };
+
+  const handleSelectDesktopSection = (section: 'builder' | 'jobs') => {
+    setActiveSection(section);
+    if (section === 'jobs') {
+      setMobileTab('jobs');
+    } else if (mobileTab === 'jobs') {
+      setMobileTab('new');
+    }
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  };
+
+  const handleSelectMobileTab = (tab: MobileTabId) => {
+    setMobileTab(tab);
+    if (tab === 'jobs') {
+      setActiveSection('jobs');
+    } else {
+      setActiveSection('builder');
+    }
+    if (tab === 'preview') {
+      setPreviewBadgeCount(0);
+    }
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  };
 
   const handleSaveProfile = (nextProfile: BusinessProfile) => {
     setProfile(nextProfile);
     saveBusinessProfile(nextProfile);
     if (activeQuote) {
       const updatedDue = addDaysIso(activeQuote.issueDate, nextProfile.defaultValidityDays);
-      const updatedQuote = { ...activeQuote, dueDate: updatedDue };
+      const updatedQuote: QuoteDocument = {
+        ...activeQuote,
+        dueDate: updatedDue,
+        gstMode: nextProfile.gstRegistered === false ? 'gst_free' : activeQuote.gstMode === 'gst_free' ? 'add' : activeQuote.gstMode,
+      };
       setActiveQuote(updatedQuote);
       setHistory(saveQuoteToHistory(updatedQuote));
     }
   };
 
+  const handleLoadDemoProfile = () => {
+    handleSaveProfile({ ...DEMO_TRADIE_PROFILE });
+  };
+
   const handleDocTypeChange = (nextType: DocumentType) => {
     setDocType(nextType);
     if (activeQuote) {
-      const updated = { ...activeQuote, docType: nextType };
+      const updated: QuoteDocument = { ...activeQuote, docType: nextType };
       setActiveQuote(updated);
       setHistory(saveQuoteToHistory(updated));
     }
@@ -99,22 +178,12 @@ export default function App() {
 
   const handleUpdateQuote = (updated: QuoteDocument) => {
     setActiveQuote(updated);
+    setDocType(updated.docType);
     setHistory(saveQuoteToHistory(updated));
   };
 
   const handleStartBlankQuote = () => {
-    const seq = loadNextSequenceNumber();
-    bumpSequenceNumber(seq);
-    const today = getTodayIso();
-    const blank: QuoteDocument = {
-      id: `manual-${Date.now().toString(36)}`,
-      docType,
-      sequenceNumber: seq,
-      issueDate: today,
-      dueDate: addDaysIso(today, profile.defaultValidityDays || 14),
-      clientName: 'Valued Client',
-      jobSiteAddress: '',
-      scopeOfWorks: 'Supply materials and complete works as itemised below.',
+    const blank = createDraftQuote({
       lineItems: [
         {
           id: `row-${Date.now().toString(36)}`,
@@ -131,15 +200,119 @@ export default function App() {
           unitPrice: 95,
         },
       ],
-      gstMode: 'add',
-      exclusionsAndTerms: [...DEFAULT_AU_TRADE_EXCLUSIONS],
-      sourceNote: '',
-      generatedBy: 'manual',
-      createdAt: new Date().toISOString(),
-    };
+    });
     setActiveQuote(blank);
     setHistory(saveQuoteToHistory(blank));
-    setMobileTab('preview');
+    handleSelectMobileTab('preview');
+  };
+
+  const handleAddPresetLineItem = (item: Omit<QuoteLineItem, 'id'>) => {
+    const newItem: QuoteLineItem = {
+      ...item,
+      id: `preset-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    };
+
+    if (!activeQuote) {
+      const created = createDraftQuote({
+        lineItems: [newItem],
+      });
+      setActiveQuote(created);
+      setHistory(saveQuoteToHistory(created));
+    } else {
+      const updated: QuoteDocument = {
+        ...activeQuote,
+        lineItems: [...activeQuote.lineItems, newItem],
+      };
+      setActiveQuote(updated);
+      setHistory(saveQuoteToHistory(updated));
+    }
+
+    if (mobileTab !== 'preview') {
+      setPreviewBadgeCount((prev) => prev + 1);
+    }
+  };
+
+  const handleApplySavedClient = (client: SavedClient) => {
+    if (!activeQuote) {
+      const created = createDraftQuote({
+        clientName: client.name,
+        clientPhone: client.phone,
+        clientEmail: client.email,
+        jobSiteAddress: client.siteAddress,
+      });
+      setActiveQuote(created);
+      setHistory(saveQuoteToHistory(created));
+    } else {
+      const updated: QuoteDocument = {
+        ...activeQuote,
+        clientName: client.name,
+        clientPhone: client.phone,
+        clientEmail: client.email,
+        jobSiteAddress: client.siteAddress,
+      };
+      setActiveQuote(updated);
+      setHistory(saveQuoteToHistory(updated));
+    }
+
+    if (mobileTab !== 'preview') {
+      setPreviewBadgeCount((prev) => prev + 1);
+    }
+  };
+
+  const handleSaveClientFromQuote = (quote: QuoteDocument) => {
+    if (!quote.clientName.trim()) return;
+    const next = saveClientRecord({
+      name: quote.clientName.trim(),
+      phone: quote.clientPhone || '',
+      email: quote.clientEmail || '',
+      siteAddress: quote.jobSiteAddress || '',
+    });
+    setSavedClients(next);
+  };
+
+  const handleSaveClient = (client: Omit<SavedClient, 'id' | 'updatedAt'>) => {
+    setSavedClients(saveClientRecord(client));
+  };
+
+  const handleDeleteClient = (id: string) => {
+    setSavedClients(deleteSavedClient(id));
+  };
+
+  const handleUseClientInQuote = (client: SavedClient) => {
+    handleApplySavedClient(client);
+    handleSelectMobileTab('new');
+  };
+
+  const handleUpdateHistoryStatus = (id: string, status: QuoteStatus) => {
+    const target = history.find((item) => item.id === id);
+    if (!target) return;
+    const updated: QuoteDocument = { ...target, status };
+    setHistory(saveQuoteToHistory(updated));
+    if (activeQuote && activeQuote.id === id) {
+      setActiveQuote(updated);
+    }
+  };
+
+  const handleConvertHistoryDocToInvoice = (id: string) => {
+    const target = history.find((item) => item.id === id);
+    if (!target) return;
+    const converted: QuoteDocument = {
+      ...target,
+      docType: 'TAX INVOICE',
+      status: target.status === 'Draft' ? 'Sent' : target.status,
+    };
+    setHistory(saveQuoteToHistory(converted));
+    setActiveQuote(converted);
+    setDocType('TAX INVOICE');
+    handleSelectMobileTab('preview');
+  };
+
+  const handleDeleteHistoryDoc = (id: string) => {
+    const updated = deleteQuoteFromHistory(id);
+    setHistory(updated);
+    if (activeQuote && activeQuote.id === id) {
+      setActiveQuote(null);
+    }
   };
 
   const handleGenerateQuote = async (options?: { useLocalParser?: boolean }) => {
@@ -159,12 +332,20 @@ export default function App() {
     setErrorMessage(null);
     setCanUseLocalFallback(false);
 
+    const gstFree = profile.gstRegistered === false;
+
     try {
       const seq = loadNextSequenceNumber();
 
       // True offline support: structure quote locally when browser has no network signal
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-        const offlineDoc = parseTradeNoteDeterministic(trimmed, docType, profile.defaultValidityDays || 14, seq);
+        const offlineDoc = parseTradeNoteDeterministic(
+          trimmed,
+          docType,
+          profile.defaultValidityDays || 14,
+          seq,
+          gstFree
+        );
         bumpSequenceNumber(seq);
         setActiveQuote(offlineDoc);
         setHistory(saveQuoteToHistory(offlineDoc));
@@ -175,7 +356,7 @@ export default function App() {
         };
         setUsage(nextUsage);
         saveUsageState(nextUsage);
-        setMobileTab('preview');
+        handleSelectMobileTab('preview');
         return;
       }
 
@@ -188,6 +369,7 @@ export default function App() {
           validityDays: profile.defaultValidityDays || 14,
           sequenceNumber: seq,
           useLocalParser: options?.useLocalParser === true,
+          gstFree,
         }),
       });
 
@@ -214,11 +396,17 @@ export default function App() {
       };
       setUsage(nextUsage);
       saveUsageState(nextUsage);
-      setMobileTab('preview');
+      handleSelectMobileTab('preview');
     } catch {
       if (options?.useLocalParser) {
         const seq = loadNextSequenceNumber();
-        const localDoc = parseTradeNoteDeterministic(trimmed, docType, profile.defaultValidityDays || 14, seq);
+        const localDoc = parseTradeNoteDeterministic(
+          trimmed,
+          docType,
+          profile.defaultValidityDays || 14,
+          seq,
+          gstFree
+        );
         bumpSequenceNumber(seq);
         setActiveQuote(localDoc);
         setHistory(saveQuoteToHistory(localDoc));
@@ -229,7 +417,7 @@ export default function App() {
         };
         setUsage(nextUsage);
         saveUsageState(nextUsage);
-        setMobileTab('preview');
+        handleSelectMobileTab('preview');
         return;
       }
       setErrorMessage('Network error contacting the quote service. Check your connection or use the local parser.');
@@ -249,161 +437,102 @@ export default function App() {
     setActiveQuote(doc);
     setDocType(doc.docType);
     if (doc.sourceNote) setNote(doc.sourceNote);
-    setActiveSection('builder');
-    setMobileTab('preview');
+    handleSelectMobileTab('preview');
   };
 
+  const showJobsView = activeSection === 'jobs' || mobileTab === 'jobs';
+
   return (
-    <div id="top" className="min-h-screen bg-[#0F172A] text-slate-50 flex flex-col">
+    <div id="top" className="min-h-screen w-full max-w-full overflow-x-hidden bg-[#0F172A] text-slate-50 flex flex-col">
       <TopBar
         profile={profile}
         activeSection={activeSection}
         historyCount={history.length}
-        onSelectSection={setActiveSection}
+        onSelectSection={handleSelectDesktopSection}
         onOpenProfile={() => setIsProfileOpen(true)}
         onOpenProModal={() => setProModalState({ open: true, reason: 'upgrade' })}
       />
 
       <OfflineIndicator />
 
-      <main className="mx-auto w-full max-w-[1440px] flex-1 px-4 py-5 sm:px-6 lg:px-8 lg:py-7">
-        {/* Mobile Section Switcher (in-flow, never bloats sticky height) */}
-        {activeSection === 'builder' && (
-          <div className="no-print mb-4 grid grid-cols-2 gap-1.5 rounded-xl border border-slate-800 bg-slate-900 p-1 lg:hidden">
-            <button
-              type="button"
-              onClick={() => setMobileTab('capture')}
-              className={`min-h-[44px] rounded-lg text-sm font-bold transition-colors ${
-                mobileTab === 'capture' ? 'bg-amber-500 text-slate-950' : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              1. Job Details
-            </button>
-            <button
-              type="button"
-              onClick={() => setMobileTab('preview')}
-              className={`min-h-[44px] rounded-lg text-sm font-bold transition-colors ${
-                mobileTab === 'preview' ? 'bg-amber-500 text-slate-950' : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              2. Live Quote{activeQuote ? ' (Ready)' : ''}
-            </button>
+      <main className="mx-auto w-full max-w-[1440px] flex-1 px-3 py-4 pb-24 sm:px-6 md:pb-7 lg:px-8 lg:py-7">
+        {/* Jobs & Profile View (Tab 3 on mobile, or Jobs & Profile on desktop) */}
+        <div className={showJobsView ? 'block' : 'hidden'}>
+          <JobsAndProfileView
+            history={history}
+            savedClients={savedClients}
+            profile={profile}
+            onOpenQuote={handleOpenHistoryQuote}
+            onUpdateStatus={handleUpdateHistoryStatus}
+            onConvertToInvoice={handleConvertHistoryDocToInvoice}
+            onDeleteQuote={handleDeleteHistoryDoc}
+            onSaveClient={handleSaveClient}
+            onDeleteClient={handleDeleteClient}
+            onUseClientInQuote={handleUseClientInQuote}
+            onOpenProfileModal={() => setIsProfileOpen(true)}
+            onLoadDemoProfile={handleLoadDemoProfile}
+            onNewQuote={() => handleSelectMobileTab('new')}
+          />
+        </div>
+
+        {/* Builder View: Mobile uses 3-tab routing (new / preview), Desktop shows side-by-side split */}
+        <div
+          className={
+            showJobsView
+              ? 'hidden print:block'
+              : 'grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-start'
+          }
+        >
+          {/* Left Column: Voice, Text Capture & Quick Trade Presets */}
+          <div className={`min-w-0 lg:col-span-5 ${mobileTab === 'new' ? 'block' : 'hidden md:block'} print:hidden`}>
+            <VoiceCapturePanel
+              note={note}
+              docType={docType}
+              isGenerating={isGenerating}
+              remainingFreeQuotes={remainingFreeQuotes}
+              freeLimit={usage.freeLimit}
+              errorMessage={errorMessage}
+              canUseLocalFallback={canUseLocalFallback}
+              savedClients={savedClients}
+              onNoteChange={(val) => {
+                setNote(val);
+                if (errorMessage) setErrorMessage(null);
+              }}
+              onDocTypeChange={handleDocTypeChange}
+              onGenerate={handleGenerateQuote}
+              onAddPresetLineItem={handleAddPresetLineItem}
+              onApplySavedClient={handleApplySavedClient}
+              onOpenProModal={() => setProModalState({ open: true, reason: 'upgrade' })}
+            />
           </div>
-        )}
 
-        {activeSection === 'history' ? (
-          <section aria-label="Recent quotes and invoices" className="no-print max-w-4xl mx-auto space-y-5">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h1 className="font-display text-2xl font-bold text-slate-50">Recent Quotes &amp; Invoices</h1>
-                <p className="text-sm text-slate-400">Saved locally on this device — tap any job to edit or print.</p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setActiveSection('builder')}
-                className="min-h-[44px] rounded-xl bg-amber-500 px-5 text-sm font-bold text-slate-950 hover:bg-amber-400 transition-colors"
-              >
-                New Quote
-              </button>
-            </div>
-
-            {history.length === 0 ? (
-              <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-10 text-center space-y-3">
-                <Clock className="mx-auto h-8 w-8 text-slate-500" aria-hidden="true" />
-                <p className="font-display text-lg font-semibold text-slate-200">No saved jobs yet</p>
-                <p className="text-sm text-slate-400">
-                  Your generated quotes and tax invoices will automatically appear here for quick re-printing.
-                </p>
-              </div>
-            ) : (
-              <div className="divide-y divide-slate-800 rounded-2xl border border-slate-800 bg-slate-900/90 overflow-hidden">
-                {history.map((item) => {
-                  const totals = calculateQuoteTotals(item.lineItems, item.gstMode);
-                  const ref = formatDocumentReference(item.docType, item.sequenceNumber);
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => handleOpenHistoryQuote(item)}
-                      className="flex w-full items-center justify-between gap-4 px-5 py-4 text-left hover:bg-slate-800/80 transition-colors"
-                    >
-                      <div className="flex items-start gap-3 min-w-0">
-                        <span className="mt-0.5 flex h-10 w-10 items-center justify-center rounded-xl bg-slate-800 text-amber-400 shrink-0">
-                          {item.docType === 'TAX INVOICE' ? (
-                            <ReceiptText className="h-5 w-5" aria-hidden="true" />
-                          ) : (
-                            <FileText className="h-5 w-5" aria-hidden="true" />
-                          )}
-                        </span>
-                        <div className="min-w-0">
-                          <p className="text-sm font-bold text-slate-100 truncate">
-                            {ref} · {item.clientName}
-                          </p>
-                          <p className="text-xs text-slate-400 truncate">
-                            {item.jobSiteAddress || item.scopeOfWorks}
-                          </p>
-                          <p className="mt-0.5 text-xs text-slate-500">
-                            {item.docType} · Issued {formatAuDate(item.issueDate)}
-                          </p>
-                        </div>
-                      </div>
-                      <div className="text-right font-mono tabular-nums shrink-0">
-                        <p className="text-base font-bold text-amber-400">{formatAud(totals.totalAud)}</p>
-                        <p className="text-[11px] text-slate-400">inc. GST</p>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </section>
-        ) : (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-start">
-            {/* Left Column: Voice & Text Capture */}
-            <div className={`min-w-0 lg:col-span-5 ${mobileTab === 'capture' ? 'block' : 'hidden lg:block'}`}>
-              <VoiceCapturePanel
-                note={note}
-                docType={docType}
-                isGenerating={isGenerating}
-                remainingFreeQuotes={remainingFreeQuotes}
-                freeLimit={usage.freeLimit}
-                errorMessage={errorMessage}
-                canUseLocalFallback={canUseLocalFallback}
-                onNoteChange={(val) => {
-                  setNote(val);
-                  if (errorMessage) setErrorMessage(null);
-                }}
-                onDocTypeChange={handleDocTypeChange}
-                onGenerate={handleGenerateQuote}
-                onOpenProModal={() => setProModalState({ open: true, reason: 'upgrade' })}
-              />
-            </div>
-
-            {/* Right Column: Live Editable Crisp White A4 Document Preview */}
-            <div className={`min-w-0 lg:col-span-7 ${mobileTab === 'preview' ? 'block' : 'hidden lg:block'}`}>
-              <QuoteDocumentPreview
-                quote={activeQuote}
-                docType={docType}
-                profile={profile}
-                onUpdateQuote={handleUpdateQuote}
-                onStartBlankQuote={handleStartBlankQuote}
-                onOpenProfile={() => setIsProfileOpen(true)}
-              />
-            </div>
+          {/* Right Column: Live Editable Crisp White A4 Document Preview */}
+          <div className={`min-w-0 lg:col-span-7 ${mobileTab === 'preview' ? 'block' : 'hidden md:block'} print:block`}>
+            <QuoteDocumentPreview
+              quote={activeQuote}
+              docType={docType}
+              profile={profile}
+              onUpdateQuote={handleUpdateQuote}
+              onConvertDocType={handleDocTypeChange}
+              onSaveClientFromQuote={handleSaveClientFromQuote}
+              onStartBlankQuote={handleStartBlankQuote}
+              onOpenProfile={() => setIsProfileOpen(true)}
+            />
           </div>
-        )}
+        </div>
       </main>
 
-      <footer className="no-print border-t border-slate-800/80 py-4 px-4 sm:px-6 lg:px-8">
+      {/* Desktop Footer (hidden on mobile where fixed 3-tab bar owns bottom chrome) */}
+      <footer className="no-print hidden md:block border-t border-slate-800/80 py-4 px-4 sm:px-6 lg:px-8">
         <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
-          <span>QuoteSnap AU · Built for Australian tradies (10% GST &amp; ATO Tax Invoice compliant)</span>
+          <span>QuoteSnap AU · Built for Australian tradies (10% GST, GST-Free &amp; ATO Tax Invoice compliant)</span>
           <div className="flex items-center gap-4">
             <button
               type="button"
-              onClick={() => setActiveSection(activeSection === 'history' ? 'builder' : 'history')}
+              onClick={() => handleSelectDesktopSection(activeSection === 'jobs' ? 'builder' : 'jobs')}
               className="hover:text-slate-200 transition-colors"
             >
-              {activeSection === 'history' ? 'Back to Builder' : `Recent Jobs (${history.length})`}
+              {activeSection === 'jobs' ? 'Back to Builder' : `Jobs & Profile (${history.length})`}
             </button>
             <button
               type="button"
@@ -415,6 +544,15 @@ export default function App() {
           </div>
         </div>
       </footer>
+
+      {/* Mobile 3-Tab Bottom Navigation (< 768px) */}
+      <MobileBottomNav
+        activeTab={mobileTab}
+        previewBadgeCount={previewBadgeCount}
+        hasActiveQuote={Boolean(activeQuote)}
+        jobsCount={history.length}
+        onSelectTab={handleSelectMobileTab}
+      />
 
       <BusinessProfileModal
         isOpen={isProfileOpen}

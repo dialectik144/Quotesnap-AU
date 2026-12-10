@@ -4,9 +4,9 @@ import { PWAInstallButton } from './PWAInstallButton';
 
 interface TopBarProps {
   profile: BusinessProfile;
-  activeSection: 'builder' | 'history';
+  activeSection: 'builder' | 'jobs';
   historyCount: number;
-  onSelectSection: (section: 'builder' | 'history') => void;
+  onSelectSection: (section: 'builder' | 'jobs') => void;
   onOpenProfile: () => void;
   onOpenProModal: () => void;
 }
@@ -22,8 +22,8 @@ export function TopBar({
   const hasProfile = Boolean(profile.businessName.trim());
 
   return (
-    <header className="no-print sticky top-0 z-30 border-b border-slate-800 bg-[#0F172A]/95 backdrop-blur-md">
-      <div className="mx-auto flex h-16 max-w-[1440px] items-center justify-between gap-2 sm:gap-4 px-3 sm:px-6 lg:px-8">
+    <header className="no-print sticky top-0 z-30 border-b border-slate-800 bg-[#0F172A]/95 backdrop-blur-md safe-top">
+      <div className="mx-auto flex h-14 md:h-16 max-w-[1440px] items-center justify-between gap-2 sm:gap-4 px-3 sm:px-6 lg:px-8">
         {/* Zone 1: Single-line brand wordmark */}
         <a
           href="#top"
@@ -41,7 +41,7 @@ export function TopBar({
           </span>
         </a>
 
-        {/* Zone 2: Clean single-line navigation links */}
+        {/* Zone 2: Clean single-line desktop navigation links */}
         <nav aria-label="Primary" className="hidden md:flex items-center gap-7">
           <button
             type="button"
@@ -56,14 +56,14 @@ export function TopBar({
           </button>
           <button
             type="button"
-            onClick={() => onSelectSection('history')}
+            onClick={() => onSelectSection('jobs')}
             className={`min-h-[44px] text-sm font-medium whitespace-nowrap shrink-0 transition-colors border-b-2 ${
-              activeSection === 'history'
+              activeSection === 'jobs'
                 ? 'border-amber-400 text-slate-50'
                 : 'border-transparent text-slate-300 hover:text-slate-50'
             }`}
           >
-            Recent Jobs{historyCount > 0 ? ` (${historyCount})` : ''}
+            Jobs &amp; Profile{historyCount > 0 ? ` (${historyCount})` : ''}
           </button>
           <button
             type="button"

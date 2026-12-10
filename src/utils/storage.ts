@@ -1,4 +1,4 @@
-import type { BusinessProfile, QuoteDocument, UsageState } from '../types/quote';
+import type { BusinessProfile, QuoteDocument, SavedClient, UsageState } from '../types/quote';
 import { DEFAULT_FREE_QUOTE_LIMIT } from './quoteMath';
 import { EMPTY_BUSINESS_PROFILE } from './quoteParser';
 
@@ -6,6 +6,7 @@ const PROFILE_KEY = 'quotesnap_au_profile_v1';
 const USAGE_KEY = 'quotesnap_au_usage_v1';
 const HISTORY_KEY = 'quotesnap_au_history_v1';
 const SEQUENCE_KEY = 'quotesnap_au_seq_v1';
+const CLIENTS_KEY = 'quotesnap_au_clients_v1';
 
 export function loadBusinessProfile(): BusinessProfile {
   try {
@@ -20,6 +21,12 @@ export function loadBusinessProfile(): BusinessProfile {
       bsb: typeof parsed.bsb === 'string' ? parsed.bsb : '',
       accountNumber: typeof parsed.accountNumber === 'string' ? parsed.accountNumber : '',
       accountName: typeof parsed.accountName === 'string' ? parsed.accountName : '',
+      payId: typeof parsed.payId === 'string' ? parsed.payId : '',
+      logoDataUrl:
+        typeof parsed.logoDataUrl === 'string' && parsed.logoDataUrl.startsWith('data:image/')
+          ? parsed.logoDataUrl
+          : '',
+      gstRegistered: typeof parsed.gstRegistered === 'boolean' ? parsed.gstRegistered : true,
       defaultValidityDays:
         typeof parsed.defaultValidityDays === 'number' && parsed.defaultValidityDays > 0
           ? Math.min(90, Math.round(parsed.defaultValidityDays))
@@ -34,7 +41,7 @@ export function saveBusinessProfile(profile: BusinessProfile): void {
   try {
     window.localStorage.setItem(PROFILE_KEY, JSON.stringify(profile));
   } catch {
-    // Ignore storage quota errors in restricted browsers
+    // Ignore storage quota errors
   }
 }
 
@@ -70,7 +77,7 @@ export function saveUsageState(usage: UsageState): void {
   try {
     window.localStorage.setItem(USAGE_KEY, JSON.stringify(usage));
   } catch {
-    // Ignore storage quota errors
+    // Ignore
   }
 }
 
@@ -94,13 +101,43 @@ export function bumpSequenceNumber(current: number): number {
   return next;
 }
 
+function normalizeQuoteRecord(raw: Partial<QuoteDocument>): QuoteDocument {
+  return {
+    id: typeof raw.id === 'string' ? raw.id : `doc-${Date.now().toString(36)}`,
+    docType: raw.docType === 'TAX INVOICE' ? 'TAX INVOICE' : 'QUOTE',
+    status:
+      raw.status === 'Sent' || raw.status === 'Accepted' || raw.status === 'Paid' ? raw.status : 'Draft',
+    sequenceNumber: typeof raw.sequenceNumber === 'number' ? raw.sequenceNumber : 1042,
+    issueDate: typeof raw.issueDate === 'string' ? raw.issueDate : new Date().toISOString().slice(0, 10),
+    dueDate: typeof raw.dueDate === 'string' ? raw.dueDate : new Date().toISOString().slice(0, 10),
+    clientName: typeof raw.clientName === 'string' ? raw.clientName : 'Valued Client',
+    clientPhone: typeof raw.clientPhone === 'string' ? raw.clientPhone : '',
+    clientEmail: typeof raw.clientEmail === 'string' ? raw.clientEmail : '',
+    jobSiteAddress: typeof raw.jobSiteAddress === 'string' ? raw.jobSiteAddress : '',
+    scopeOfWorks: typeof raw.scopeOfWorks === 'string' ? raw.scopeOfWorks : '',
+    lineItems: Array.isArray(raw.lineItems) ? raw.lineItems : [],
+    gstMode: raw.gstMode === 'included' || raw.gstMode === 'gst_free' ? raw.gstMode : 'add',
+    discountType: raw.discountType === 'percent' ? 'percent' : 'fixed',
+    discountValue: typeof raw.discountValue === 'number' && raw.discountValue >= 0 ? raw.discountValue : 0,
+    sitePhotos: Array.isArray(raw.sitePhotos) ? raw.sitePhotos.slice(0, 2) : [],
+    customerSignature:
+      raw.customerSignature && typeof raw.customerSignature.dataUrl === 'string'
+        ? raw.customerSignature
+        : null,
+    exclusionsAndTerms: Array.isArray(raw.exclusionsAndTerms) ? raw.exclusionsAndTerms : [],
+    sourceNote: typeof raw.sourceNote === 'string' ? raw.sourceNote : '',
+    generatedBy: raw.generatedBy,
+    createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : new Date().toISOString(),
+  };
+}
+
 export function loadQuoteHistory(): QuoteDocument[] {
   try {
     const raw = window.localStorage.getItem(HISTORY_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    return parsed.slice(0, 12) as QuoteDocument[];
+    return parsed.slice(0, 25).map((item) => normalizeQuoteRecord(item as Partial<QuoteDocument>));
   } catch {
     return [];
   }
@@ -109,9 +146,72 @@ export function loadQuoteHistory(): QuoteDocument[] {
 export function saveQuoteToHistory(doc: QuoteDocument): QuoteDocument[] {
   const existing = loadQuoteHistory();
   const filtered = existing.filter((item) => item.id !== doc.id);
-  const updated = [doc, ...filtered].slice(0, 12);
+  const updated = [normalizeQuoteRecord(doc), ...filtered].slice(0, 25);
   try {
     window.localStorage.setItem(HISTORY_KEY, JSON.stringify(updated));
+  } catch {
+    // If localStorage hits quota with large photos, strip photos from oldest entries and retry
+    try {
+      const trimmed = updated.map((entry, idx) => (idx >= 5 ? { ...entry, sitePhotos: [] } : entry));
+      window.localStorage.setItem(HISTORY_KEY, JSON.stringify(trimmed));
+    } catch {
+      // Ignore
+    }
+  }
+  return updated;
+}
+
+export function deleteQuoteFromHistory(id: string): QuoteDocument[] {
+  const updated = loadQuoteHistory().filter((item) => item.id !== id);
+  try {
+    window.localStorage.setItem(HISTORY_KEY, JSON.stringify(updated));
+  } catch {
+    // Ignore
+  }
+  return updated;
+}
+
+export function loadSavedClients(): SavedClient[] {
+  try {
+    const raw = window.localStorage.getItem(CLIENTS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.slice(0, 40) as SavedClient[];
+  } catch {
+    return [];
+  }
+}
+
+export function saveClientRecord(client: Omit<SavedClient, 'id' | 'updatedAt'> & { id?: string }): SavedClient[] {
+  const existing = loadSavedClients();
+  const normalizedName = client.name.trim().toLowerCase();
+  const matched = existing.find(
+    (c) => (client.id && c.id === client.id) || c.name.trim().toLowerCase() === normalizedName
+  );
+
+  const record: SavedClient = {
+    id: matched?.id || client.id || `cli-${Date.now().toString(36)}`,
+    name: client.name.trim(),
+    phone: client.phone.trim(),
+    email: client.email.trim(),
+    siteAddress: client.siteAddress.trim(),
+    updatedAt: new Date().toISOString(),
+  };
+
+  const updated = [record, ...existing.filter((c) => c.id !== record.id)].slice(0, 40);
+  try {
+    window.localStorage.setItem(CLIENTS_KEY, JSON.stringify(updated));
+  } catch {
+    // Ignore
+  }
+  return updated;
+}
+
+export function deleteSavedClient(id: string): SavedClient[] {
+  const updated = loadSavedClients().filter((c) => c.id !== id);
+  try {
+    window.localStorage.setItem(CLIENTS_KEY, JSON.stringify(updated));
   } catch {
     // Ignore
   }

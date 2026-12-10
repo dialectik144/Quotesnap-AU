@@ -5,13 +5,16 @@ import {
   Loader2,
   Mic,
   MicOff,
+  Plus,
   ReceiptText,
   Sparkles,
+  UserCheck,
   Wand2,
   Zap,
 } from 'lucide-react';
-import type { DocumentType } from '../types/quote';
-import { SAMPLE_JOB_NOTES } from '../utils/quoteParser';
+import type { DocumentType, QuoteLineItem, SavedClient } from '../types/quote';
+import { applyMaterialsMarkup, formatAud } from '../utils/quoteMath';
+import { SAMPLE_JOB_NOTES, TRADE_LINE_PRESETS, type TradeLinePreset } from '../utils/quoteParser';
 
 interface SpeechRecognitionAlternativeLike {
   transcript: string;
@@ -59,9 +62,12 @@ interface VoiceCapturePanelProps {
   freeLimit: number;
   errorMessage: string | null;
   canUseLocalFallback: boolean;
+  savedClients: SavedClient[];
   onNoteChange: (value: string) => void;
   onDocTypeChange: (nextType: DocumentType) => void;
   onGenerate: (options?: { useLocalParser?: boolean }) => void;
+  onAddPresetLineItem: (item: Omit<QuoteLineItem, 'id'>) => void;
+  onApplySavedClient: (client: SavedClient) => void;
   onOpenProModal: () => void;
 }
 
@@ -73,15 +79,22 @@ export function VoiceCapturePanel({
   freeLimit,
   errorMessage,
   canUseLocalFallback,
+  savedClients,
   onNoteChange,
   onDocTypeChange,
   onGenerate,
+  onAddPresetLineItem,
+  onApplySavedClient,
   onOpenProModal,
 }: VoiceCapturePanelProps) {
   const [isListening, setIsListening] = useState(false);
   const [interimTranscript, setInterimTranscript] = useState('');
   const [speechNotice, setSpeechNotice] = useState<string | null>(null);
   const [sampleIndex, setSampleIndex] = useState(0);
+  const [showMarkupCalc, setShowMarkupCalc] = useState(false);
+  const [materialsCost, setMaterialsCost] = useState('400');
+  const [markupPercent, setMarkupPercent] = useState('20');
+  const [presetFeedback, setPresetFeedback] = useState<string | null>(null);
 
   const recognitionRef = useRef<SpeechRecognitionInstanceLike | null>(null);
   const pressStartRef = useRef<number>(0);
@@ -108,7 +121,7 @@ export function VoiceCapturePanel({
     try {
       recognitionRef.current?.stop();
     } catch {
-      // Ignore stop errors
+      // Ignore
     }
     setIsListening(false);
     setInterimTranscript('');
@@ -216,20 +229,52 @@ export function VoiceCapturePanel({
     setSpeechNotice(null);
   };
 
+  const showAddedFeedback = (label: string) => {
+    setPresetFeedback(`Added "${label}" to Preview`);
+    window.setTimeout(() => setPresetFeedback(null), 2200);
+  };
+
+  const handlePresetTap = (preset: TradeLinePreset) => {
+    if (preset.isMaterialsMarkup) {
+      setShowMarkupCalc((prev) => !prev);
+      return;
+    }
+    onAddPresetLineItem({
+      description: preset.description,
+      qty: preset.qty,
+      unit: preset.unit,
+      unitPrice: preset.unitPrice,
+    });
+    showAddedFeedback(preset.label);
+  };
+
+  const handleAddMarkedUpMaterials = () => {
+    const base = Math.max(0, Number(materialsCost) || 0);
+    const pct = Math.max(0, Number(markupPercent) || 0);
+    const finalPrice = applyMaterialsMarkup(base, pct);
+    onAddPresetLineItem({
+      description: `Trade materials supply (inc. ${pct}% markup)`,
+      qty: 1,
+      unit: 'lot',
+      unitPrice: finalPrice,
+    });
+    setShowMarkupCalc(false);
+    showAddedFeedback(`Materials + ${pct}%`);
+  };
+
   const nextSampleLabel = SAMPLE_JOB_NOTES[sampleIndex % SAMPLE_JOB_NOTES.length].label;
+  const computedMaterialsTotal = applyMaterialsMarkup(Number(materialsCost) || 0, Number(markupPercent) || 0);
 
   return (
     <section
       aria-label="Job details capture"
-      className="no-print flex flex-col gap-4 rounded-2xl border border-slate-800 bg-slate-900/90 p-5 sm:p-6"
+      className="no-print flex flex-col gap-4 rounded-2xl border border-slate-800 bg-slate-900/90 p-4 sm:p-6"
     >
       {/* Heading + subtle unboxed usage counter */}
       <div className="space-y-1">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h1 className="font-display text-2xl sm:text-[28px] font-bold tracking-tight text-slate-50 text-balance leading-tight">
-            Voice or Note to GST Quote
-          </h1>
-        </div>
+        <h1 className="font-display text-2xl sm:text-[28px] font-bold tracking-tight text-slate-50 text-balance leading-tight">
+          Voice or Note to GST Quote
+        </h1>
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-slate-300">
           <span className="font-mono tabular-nums font-medium text-amber-400">
             {remainingFreeQuotes} of {freeLimit} free quotes remaining
@@ -284,6 +329,37 @@ export function VoiceCapturePanel({
         </div>
       </div>
 
+      {/* Repeat Client Quick-Pick (when saved clients exist) */}
+      {savedClients.length > 0 && (
+        <div className="space-y-1.5">
+          <label htmlFor="quick-client-select" className="flex items-center gap-1.5 text-xs font-semibold text-slate-400">
+            <UserCheck className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
+            Quick-Fill Repeat Client
+          </label>
+          <select
+            id="quick-client-select"
+            defaultValue=""
+            onChange={(e) => {
+              const found = savedClients.find((c) => c.id === e.target.value);
+              if (found) {
+                onApplySavedClient(found);
+                showAddedFeedback(`Client: ${found.name}`);
+                e.target.value = '';
+              }
+            }}
+            className="w-full min-h-[48px] rounded-xl border border-slate-700 bg-[#0F172A] px-3.5 text-base text-slate-100 focus:border-amber-400 focus:outline-none"
+          >
+            <option value="">Select a saved client ({savedClients.length})...</option>
+            {savedClients.map((client) => (
+              <option key={client.id} value={client.id}>
+                {client.name}
+                {client.siteAddress ? ` — ${client.siteAddress}` : ''}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
+
       {/* Large Thumb-Friendly Voice Capture Button */}
       <div className="space-y-2">
         <button
@@ -292,7 +368,7 @@ export function VoiceCapturePanel({
           onPointerUp={handleVoicePointerUp}
           onClick={handleVoiceButtonClick}
           aria-pressed={isListening}
-          className={`flex min-h-[64px] w-full items-center justify-center gap-3 rounded-2xl border-2 px-5 py-3 text-base font-bold transition-all active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400 ${
+          className={`flex min-h-[64px] w-full items-center justify-center gap-3 rounded-2xl border-2 px-4 py-3 text-base font-bold transition-all active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400 ${
             isListening
               ? 'border-rose-400 bg-rose-500/20 text-rose-100'
               : 'border-amber-500/60 bg-slate-800 text-slate-50 hover:border-amber-400 hover:bg-slate-800/80'
@@ -309,11 +385,11 @@ export function VoiceCapturePanel({
               <Mic className="h-5 w-5" aria-hidden="true" />
             )}
           </span>
-          <span className="text-left leading-snug">
+          <span className="text-left leading-snug min-w-0">
             <span className="block">
               {isListening ? 'Listening (en-AU) — Tap to Stop' : 'Hold or Tap to Speak Job Details'}
             </span>
-            <span className="block text-xs font-medium text-slate-300">
+            <span className="block text-xs font-medium text-slate-300 truncate">
               {isListening
                 ? interimTranscript || 'Speak materials, hours, rate, address, and GST...'
                 : 'Australian English voice dictation · hands-free on site'}
@@ -339,8 +415,8 @@ export function VoiceCapturePanel({
             onClick={handleFillSampleNote}
             className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full border border-amber-400/50 bg-amber-500/15 px-3.5 py-1.5 text-xs font-bold text-amber-300 hover:bg-amber-500/25 active:scale-[0.98] transition-all whitespace-nowrap"
           >
-            <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-            Try Sample Job Note ({nextSampleLabel})
+            <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            Try Sample ({nextSampleLabel})
           </button>
         </div>
 
@@ -353,7 +429,7 @@ export function VoiceCapturePanel({
             onNoteChange(e.target.value);
           }}
           placeholder='e.g. "40m Colorbond fence at 14 King St, materials $2400, 2 days labour at $95/hr, add GST"'
-          className="w-full rounded-xl border border-slate-700 bg-[#0F172A] p-4 text-base leading-relaxed text-slate-50 placeholder:text-slate-400 focus:border-amber-400 focus:outline-none"
+          className="w-full rounded-xl border border-slate-700 bg-[#0F172A] p-3.5 text-base leading-relaxed text-slate-50 placeholder:text-slate-400 focus:border-amber-400 focus:outline-none"
         />
       </div>
 
@@ -399,11 +475,85 @@ export function VoiceCapturePanel({
         )}
       </button>
 
-      {/* Subtle Upgrade Banner when remaining quotes <= 2 */}
-      <div className="flex items-center justify-between gap-3 border-t border-slate-800 pt-4">
+      {/* Quick Australian Trade Line-Item Presets */}
+      <div className="border-t border-slate-800 pt-4 space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs font-bold text-slate-300">Quick Trade Presets (Tap to Add)</span>
+          {presetFeedback && (
+            <span role="status" className="text-xs font-semibold text-emerald-400">
+              {presetFeedback}
+            </span>
+          )}
+        </div>
+
+        <div className="flex flex-wrap gap-2">
+          {TRADE_LINE_PRESETS.map((preset) => (
+            <button
+              key={preset.id}
+              type="button"
+              onClick={() => handlePresetTap(preset)}
+              className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold transition-all active:scale-[0.98] ${
+                preset.isMaterialsMarkup && showMarkupCalc
+                  ? 'border-amber-400 bg-amber-500/20 text-amber-300'
+                  : 'border-slate-700 bg-slate-800/90 text-slate-100 hover:border-amber-400/60 hover:bg-slate-800'
+              }`}
+            >
+              <Plus className="h-3.5 w-3.5 text-amber-400 shrink-0" aria-hidden="true" />
+              <span>{preset.label}</span>
+            </button>
+          ))}
+        </div>
+
+        {showMarkupCalc && (
+          <div className="rounded-xl border border-amber-500/30 bg-[#0F172A] p-3.5 space-y-3">
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label htmlFor="preset-materials-cost" className="block text-xs font-semibold text-slate-300 mb-1">
+                  Materials Cost ($)
+                </label>
+                <input
+                  id="preset-materials-cost"
+                  type="number"
+                  min={0}
+                  step="any"
+                  value={materialsCost}
+                  onChange={(e) => setMaterialsCost(e.target.value)}
+                  className="w-full min-h-[44px] rounded-lg border border-slate-700 bg-slate-800 px-3 font-mono tabular-nums text-base text-slate-50 focus:border-amber-400 focus:outline-none"
+                />
+              </div>
+              <div>
+                <label htmlFor="preset-markup-pct" className="block text-xs font-semibold text-slate-300 mb-1">
+                  Markup (%)
+                </label>
+                <input
+                  id="preset-markup-pct"
+                  type="number"
+                  min={0}
+                  max={300}
+                  step="any"
+                  value={markupPercent}
+                  onChange={(e) => setMarkupPercent(e.target.value)}
+                  className="w-full min-h-[44px] rounded-lg border border-slate-700 bg-slate-800 px-3 font-mono tabular-nums text-base text-slate-50 focus:border-amber-400 focus:outline-none"
+                />
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handleAddMarkedUpMaterials}
+              className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-amber-500 px-4 text-sm font-bold text-slate-950 hover:bg-amber-400"
+            >
+              <Plus className="h-4 w-4" aria-hidden="true" />
+              Add Materials Line ({formatAud(computedMaterialsTotal)})
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Subtle Upgrade Row */}
+      <div className="flex items-center justify-between gap-3 border-t border-slate-800 pt-3.5">
         <div className="text-xs text-slate-300 leading-relaxed">
           <span className="font-semibold text-slate-100">Quoting every week?</span>{' '}
-          Unlock unlimited quotes, tax invoices &amp; saved job history.
+          Unlock unlimited AI quotes &amp; tax invoices.
         </div>
         <button
           type="button"

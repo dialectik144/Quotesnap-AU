@@ -9,6 +9,9 @@ export const DEMO_TRADIE_PROFILE: BusinessProfile = {
   bsb: '062-000',
   accountNumber: '1048 9231',
   accountName: 'Southern Cross Fencing & Carpentry',
+  payId: '0412 889 341',
+  logoDataUrl: '',
+  gstRegistered: true,
   defaultValidityDays: 14,
 };
 
@@ -20,8 +23,65 @@ export const EMPTY_BUSINESS_PROFILE: BusinessProfile = {
   bsb: '',
   accountNumber: '',
   accountName: '',
+  payId: '',
+  logoDataUrl: '',
+  gstRegistered: true,
   defaultValidityDays: 14,
 };
+
+export interface TradeLinePreset {
+  id: string;
+  label: string;
+  description: string;
+  qty: number;
+  unit: string;
+  unitPrice: number;
+  isMaterialsMarkup?: boolean;
+}
+
+export const TRADE_LINE_PRESETS: TradeLinePreset[] = [
+  {
+    id: 'callout',
+    label: 'Call-Out Fee',
+    description: 'Standard call-out & site assessment fee',
+    qty: 1,
+    unit: 'ea',
+    unitPrice: 120,
+  },
+  {
+    id: 'labour',
+    label: 'Labour / hr',
+    description: 'Licensed trade labour',
+    qty: 1,
+    unit: 'hrs',
+    unitPrice: 95,
+  },
+  {
+    id: 'materials-markup',
+    label: 'Materials + Markup %',
+    description: 'Trade materials supply (inc. 20% markup)',
+    qty: 1,
+    unit: 'lot',
+    unitPrice: 480,
+    isMaterialsMarkup: true,
+  },
+  {
+    id: 'disposal',
+    label: 'Disposal / Tip Fee',
+    description: 'Rubbish removal & tip disposal fee',
+    qty: 1,
+    unit: 'load',
+    unitPrice: 180,
+  },
+  {
+    id: 'emergency',
+    label: 'Emergency After-Hours',
+    description: 'Emergency after-hours call-out & labour',
+    qty: 1,
+    unit: 'hrs',
+    unitPrice: 220,
+  },
+];
 
 export interface SampleJobNote {
   id: string;
@@ -94,11 +154,17 @@ function extractJobAddress(note: string): string {
   return '';
 }
 
-function detectGstMode(note: string): GstMode {
+function detectGstMode(note: string, defaultGstFree: boolean = false): GstMode {
+  if (/\b(?:no\s*gst|gst[\s-]*free|ex(?:empt)?\s*gst)\b/i.test(note)) {
+    return 'gst_free';
+  }
   if (/\b(?:inc(?:luding|l)?\.?\s*gst|gst\s*inc(?:luded|l)?)\b/i.test(note)) {
     return 'included';
   }
-  return 'add';
+  if (/\b(?:add|plus)\s*gst\b/i.test(note)) {
+    return 'add';
+  }
+  return defaultGstFree ? 'gst_free' : 'add';
 }
 
 function extractScopeSummary(note: string, address: string): string {
@@ -116,20 +182,16 @@ function extractScopeSummary(note: string, address: string): string {
 
 /**
  * Clean deterministic parser fallback for Australian trade notes.
- * Handles common voice dictation patterns such as:
- * - "2 days labour at $95/hr" (assumes standard 8-hour Aussie trade day = 16 hrs)
- * - "4 hours labour at $125/hr"
- * - "materials $2400"
- * - "concrete and post mix $320"
  */
 export function parseTradeNoteDeterministic(
   note: string,
   docType: DocumentType = 'QUOTE',
   validityDays: number = 14,
-  sequenceNumber: number = 1042
+  sequenceNumber: number = 1042,
+  defaultGstFree: boolean = false
 ): QuoteDocument {
   const cleanedNote = note.trim();
-  const gstMode = detectGstMode(cleanedNote);
+  const gstMode = detectGstMode(cleanedNote, defaultGstFree);
   const clientName = extractClientName(cleanedNote);
   const jobSiteAddress = extractJobAddress(cleanedNote);
   const scopeOfWorks = extractScopeSummary(cleanedNote, jobSiteAddress);
@@ -141,11 +203,9 @@ export function parseTradeNoteDeterministic(
     .filter(Boolean);
 
   for (const segment of segments) {
-    // Skip pure GST instructions or pure address/client lead-in without any dollar figure
-    if (/^(?:add|plus|inc(?:luding|l)?\.?)\s*gst$/i.test(segment)) continue;
+    if (/^(?:add|plus|no|inc(?:luding|l)?\.?)\s*gst$/i.test(segment)) continue;
     if (!/\$\s*\d/.test(segment)) continue;
 
-    // Pattern 1: "2 days labour at $95/hr" (optional explicit hours like "(16 hrs)")
     const daysHourlyMatch =
       /(\d+(?:\.\d+)?)\s*days?\s*(?:([a-z\s/-]+?)\s*)?(?:\((\d+(?:\.\d+)?)\s*(?:hrs?|hours?)\)\s*)?(?:at|@)\s*\$\s*(\d+(?:,\d{3})*(?:\.\d{1,2})?)\s*\/\s*(?:hr|hour)/i.exec(
         segment
@@ -165,7 +225,6 @@ export function parseTradeNoteDeterministic(
       continue;
     }
 
-    // Pattern 2: "4 hours labour at $125/hr" or "4 hrs at $110/hr"
     const hoursRateMatch =
       /(\d+(?:\.\d+)?)\s*(?:hrs?|hours?)\s*(?:([a-z\s/-]+?)\s*)?(?:at|@)\s*\$\s*(\d+(?:,\d{3})*(?:\.\d{1,2})?)\s*(?:\/\s*(?:hr|hour))?/i.exec(
         segment
@@ -184,7 +243,6 @@ export function parseTradeNoteDeterministic(
       continue;
     }
 
-    // Pattern 3: "2 days labour at $750/day"
     const daysRateMatch =
       /(\d+(?:\.\d+)?)\s*days?\s*(?:([a-z\s/-]+?)\s*)?(?:at|@)\s*\$\s*(\d+(?:,\d{3})*(?:\.\d{1,2})?)\s*\/\s*day/i.exec(
         segment
@@ -203,7 +261,6 @@ export function parseTradeNoteDeterministic(
       continue;
     }
 
-    // Pattern 4: Quantity + unit + description + rate, e.g. "40m fencing at $60/m"
     const unitRateMatch =
       /(\d+(?:\.\d+)?)\s*(m2|sqm|m|lm|ea|units?)\s+([a-z0-9\s/-]+?)\s+(?:at|@)\s*\$\s*(\d+(?:,\d{3})*(?:\.\d{1,2})?)(?:\s*\/\s*[a-z0-9]+)?/i.exec(
         segment
@@ -223,13 +280,12 @@ export function parseTradeNoteDeterministic(
       continue;
     }
 
-    // Pattern 5: General "Description $1200" or "$1200 for materials"
     const priceMatch = /\$\s*(\d+(?:,\d{3})*(?:\.\d{1,2})?)/.exec(segment);
     if (priceMatch) {
       const amount = parseFloat(priceMatch[1].replace(/,/g, ''));
       const descWithoutPrice = segment
         .replace(/\$\s*\d+(?:,\d{3})*(?:\.\d{1,2})?/, '')
-        .replace(/\b(?:add|plus|inc(?:luding|l)?\.?)\s*gst\b/gi, '')
+        .replace(/\b(?:add|plus|no|inc(?:luding|l)?\.?)\s*gst\b/gi, '')
         .replace(/\bfor\s+[A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,2}\b/g, '')
         .replace(/\s{2,}/g, ' ')
         .trim();
@@ -245,7 +301,6 @@ export function parseTradeNoteDeterministic(
     }
   }
 
-  // Fallback if the tradie spoke a scope without mentioning prices yet
   if (lineItems.length === 0) {
     lineItems.push({
       id: createItemId(0),
@@ -262,6 +317,7 @@ export function parseTradeNoteDeterministic(
   return {
     id: `doc-${Date.now().toString(36)}`,
     docType,
+    status: 'Draft',
     sequenceNumber,
     issueDate,
     dueDate,
@@ -270,6 +326,10 @@ export function parseTradeNoteDeterministic(
     scopeOfWorks,
     lineItems,
     gstMode,
+    discountType: 'fixed',
+    discountValue: 0,
+    sitePhotos: [],
+    customerSignature: null,
     exclusionsAndTerms: [...DEFAULT_AU_TRADE_EXCLUSIONS],
     sourceNote: cleanedNote,
     generatedBy: 'parser',

@@ -85,7 +85,7 @@ export function ProUpgradeModal({
           </button>
         </div>
 
-        <div className="px-6 py-5 space-y-5">
+        <div className="px-6 py-5 safe-bottom space-y-5">
           {/* Concrete comparison */}
           <div className="rounded-xl border border-slate-800 bg-slate-900/80 p-4 space-y-3">
             <div className="flex items-baseline justify-between border-b border-slate-800 pb-3">
