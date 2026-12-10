@@ -1,0 +1,34 @@
+{
+  "id": "/",
+  "name": "QuoteSnap AU",
+  "short_name": "QuoteSnap",
+  "description": "Fast mobile voice and note-to-GST quote generator for Australian tradies.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0F172A",
+  "theme_color": "#F59E0B",
+  "categories": ["business", "finance", "productivity", "utilities"],
+  "lang": "en-AU",
+  "icons": [
+    {
+      "src": "/pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

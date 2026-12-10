@@ -219,6 +219,16 @@ async function startServer() {
   app.disable('x-powered-by');
   app.use(express.json({ limit: '64kb' }));
 
+  app.use((req, res, next) => {
+    if (req.path === '/manifest.json') {
+      res.type('application/manifest+json');
+    } else if (req.path === '/sw.js') {
+      res.setHeader('Cache-Control', 'no-cache');
+      res.setHeader('Service-Worker-Allowed', '/');
+    }
+    next();
+  });
+
   app.get('/api/config', (_req, res) => {
     const stripePaymentLink = validateHttpsUrl(
       process.env.NEXT_PUBLIC_STRIPE_PAYMENT_LINK || process.env.VITE_STRIPE_PAYMENT_LINK

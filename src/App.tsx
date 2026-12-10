@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Clock, FileText, ReceiptText } from 'lucide-react';
 import { BusinessProfileModal } from './components/BusinessProfileModal';
+import { OfflineIndicator } from './components/PWAInstallButton';
 import { ProUpgradeModal } from './components/ProUpgradeModal';
 import { QuoteDocumentPreview } from './components/QuoteDocumentPreview';
 import { TopBar } from './components/TopBar';
@@ -17,7 +18,7 @@ import {
   getRemainingFreeQuotes,
   getTodayIso,
 } from './utils/quoteMath';
-import { DEFAULT_AU_TRADE_EXCLUSIONS } from './utils/quoteParser';
+import { DEFAULT_AU_TRADE_EXCLUSIONS, parseTradeNoteDeterministic } from './utils/quoteParser';
 import {
   bumpSequenceNumber,
   loadBusinessProfile,
@@ -160,6 +161,24 @@ export default function App() {
 
     try {
       const seq = loadNextSequenceNumber();
+
+      // True offline support: structure quote locally when browser has no network signal
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        const offlineDoc = parseTradeNoteDeterministic(trimmed, docType, profile.defaultValidityDays || 14, seq);
+        bumpSequenceNumber(seq);
+        setActiveQuote(offlineDoc);
+        setHistory(saveQuoteToHistory(offlineDoc));
+        const nextUsage: UsageState = {
+          ...usage,
+          quotesGenerated: usage.quotesGenerated + 1,
+          freeLimit: DEFAULT_FREE_QUOTE_LIMIT,
+        };
+        setUsage(nextUsage);
+        saveUsageState(nextUsage);
+        setMobileTab('preview');
+        return;
+      }
+
       const response = await fetch('/api/generate-quote', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -197,7 +216,23 @@ export default function App() {
       saveUsageState(nextUsage);
       setMobileTab('preview');
     } catch {
-      setErrorMessage('Network error contacting the quote service. Check your connection and try again.');
+      if (options?.useLocalParser) {
+        const seq = loadNextSequenceNumber();
+        const localDoc = parseTradeNoteDeterministic(trimmed, docType, profile.defaultValidityDays || 14, seq);
+        bumpSequenceNumber(seq);
+        setActiveQuote(localDoc);
+        setHistory(saveQuoteToHistory(localDoc));
+        const nextUsage: UsageState = {
+          ...usage,
+          quotesGenerated: usage.quotesGenerated + 1,
+          freeLimit: DEFAULT_FREE_QUOTE_LIMIT,
+        };
+        setUsage(nextUsage);
+        saveUsageState(nextUsage);
+        setMobileTab('preview');
+        return;
+      }
+      setErrorMessage('Network error contacting the quote service. Check your connection or use the local parser.');
       setCanUseLocalFallback(true);
     } finally {
       setIsGenerating(false);
@@ -228,6 +263,8 @@ export default function App() {
         onOpenProfile={() => setIsProfileOpen(true)}
         onOpenProModal={() => setProModalState({ open: true, reason: 'upgrade' })}
       />
+
+      <OfflineIndicator />
 
       <main className="mx-auto w-full max-w-[1440px] flex-1 px-4 py-5 sm:px-6 lg:px-8 lg:py-7">
         {/* Mobile Section Switcher (in-flow, never bloats sticky height) */}

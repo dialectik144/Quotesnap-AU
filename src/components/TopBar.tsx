@@ -1,5 +1,6 @@
 import { Building2, CheckCircle2, Zap } from 'lucide-react';
 import type { BusinessProfile } from '../types/quote';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface TopBarProps {
   profile: BusinessProfile;
@@ -73,8 +74,9 @@ export function TopBar({
           </button>
         </nav>
 
-        {/* Zone 3: Single primary profile action */}
-        <div className="flex items-center shrink-0 min-w-0">
+        {/* Zone 3: Install prompt (when eligible) + Business Profile action */}
+        <div className="flex items-center gap-2 shrink-0 min-w-0">
+          <PWAInstallButton />
           <button
             type="button"
             onClick={onOpenProfile}
