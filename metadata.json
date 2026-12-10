@@ -1,0 +1,6 @@
+{
+  "name": "QuoteSnap AU",
+  "description": "Fast, mobile-first voice and note-to-quote tool for Australian tradies to create GST-compliant PDF quotes and tax invoices in 15 seconds.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
