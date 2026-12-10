@@ -1,0 +1,13 @@
+{
+  "background_color": "#ffffff",
+  "description": "Fast, mobile-first voice and note-to-quote tool for Australian tradies to create GST-compliant PDF quotes and tax invoices in 15 seconds.",
+  "dir": "ltr",
+  "display": "standalone",
+  "name": "quotesnap au",
+  "orientation": "any",
+  "scope": "/",
+  "short_name": "quotesnap",
+  "start_url": "/",
+  "theme_color": "#ffffff",
+  "id": "app.vercel.quotesnapau.twa"
+}
